@@ -1,0 +1,1 @@
+{"name":"isatoff-ru","version":"1.0.0","private":true,"type":"module","scripts":{"build":"esbuild scene-src.js --bundle --format=esm --minify --outfile=main.js"},"dependencies":{"three":"0.188.0"},"devDependencies":{"esbuild":"0.28.2"}}
