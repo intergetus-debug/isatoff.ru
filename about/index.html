@@ -6,11 +6,13 @@
 <link rel="stylesheet" href="../styles.css">
 <style>
 body{display:grid;place-items:center;min-height:100vh;min-height:100svh;margin:0;padding:24px}
+.home-link{position:absolute;top:0;left:var(--pad);height:94px;display:flex;align-items:center;font-weight:800;font-size:clamp(23px,2.1vw,30px);letter-spacing:-.03em}
+@media(max-width:850px){.home-link{height:75px}}@media(max-width:390px){.home-link{height:67px;font-size:21px}}
 .contacts{display:flex;flex-direction:column;align-items:center;text-align:center;gap:clamp(22px,3.8vh,38px)}
 .contacts a{font-size:clamp(20px,4vw,36px);line-height:1.45;letter-spacing:.015em;font-weight:400;color:var(--fg);transition:color .18s;overflow-wrap:anywhere}
 .contacts a:hover,.contacts a:focus-visible{color:var(--accent)}
 </style></head>
-<body><main class="contacts" aria-label="Контакты Данила Исатова">
+<body><a class="home-link" href="../" aria-label="@isatoff — на главную">@isatoff</a><main class="contacts" aria-label="Контакты Данила Исатова">
 <a href="https://t.me/isatoff" target="_blank" rel="noopener noreferrer">Telegram · @isatoff</a>
 <a href="mailto:d@isatov.ru">d@isatov.ru</a>
 <a href="https://vk.me/isatoff" target="_blank" rel="noopener noreferrer">ВКонтакте · @isatoff</a>
