@@ -26,9 +26,10 @@
 
 .orbit-particle-canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;visibility:hidden}
 
+
 /* Exact t=0 camera pose, including the narrow viewport crop. The snapshot uses
    the same sanitized geometry, material, rotation and lighting as the live belt. */
 .belt-stage .poster{position:absolute;inset:0;width:100%;height:100%;padding:0;gap:0;display:block;transform:none;opacity:1;pointer-events:none;container-type:size}
-.poster .orbit-still{--span:calc(47.16981132cqw + 20.04716981cqh);position:absolute;display:block;left:calc(50% + var(--ch)*var(--span));top:var(--y);width:var(--side);aspect-ratio:1;transform:translate(-50%,-50%);background:url('assets/models/orbit-first.webp?v=first-pose-1') var(--track) center / 1000% 100% no-repeat}
-@container(max-aspect-ratio:2/1){.poster .orbit-still{--span:max(129.7169811cqh,calc(47.16981132cqw + 44.81132075cqh));width:var(--narrow)}}
+.poster .orbit-still{--span:calc(47.16981132cqw + 20.04716981cqh);position:absolute;display:block;left:calc(50% + var(--ch)*var(--span));top:var(--y);width:var(--side);aspect-ratio:1;transform:translate(-50%,-50%);background:url('assets/models/orbit-first-v5.webp') var(--track) center / 1700% 100% no-repeat}
+@container (aspect-ratio < 2/1){.poster .orbit-still{--span:max(108.4905660cqh,calc(47.16981132cqw + 44.81132075cqh));width:var(--narrow)}}
 .belt-stage .poster.loaded{visibility:hidden}.belt-stage #scene:not([data-ready=true]){visibility:hidden}
