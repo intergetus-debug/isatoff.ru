@@ -17,7 +17,23 @@ export function createOrbitInteraction({stage,canvas,getCamera,getObjects,isRead
   const destroyed=new Set(),effects=createEffects(fx,()=>scene);let orbitVisible=false;
   const raycaster=new THREE.Raycaster(),ndc=new THREE.Vector2();let hitNodes=[];
   function getWorldScreen(v,cam,r){let p=v.clone().project(cam);return {x:r.left+(p.x+1)*r.width*.5,y:r.top+(1-p.y)*r.height*.5}}
-  function initOverlay(){if(renderer)return true;try{renderer=new THREE.WebGLRenderer({alpha:true,antialias:true,powerPreference:'low-power'});renderer.setPixelRatio(Math.min(devicePixelRatio||1,1.25));renderer.setClearColor(0,0);renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=.92;renderer.domElement.className='orbit-drag-canvas';fx.prepend(renderer.domElement);scene=new THREE.Scene();camera=new THREE.OrthographicCamera(-1,1,1,-1,.1,6000);camera.position.z=2000;camera.lookAt(0,0,0);const room=new RoomEnvironment(),pmrem=new THREE.PMREMGenerator(renderer);environment=pmrem.fromScene(room,.05);scene.environment=environment.texture;scene.environmentIntensity=.6;room.dispose();pmrem.dispose();scene.add(new THREE.HemisphereLight(0xfff0cf,0x26372c,1.25));for(const [color,intensity,x,y,z] of [[0xffe1ac,1.45,-4,7,6],[0xc5ead5,.85,3,-1,2.8],[0xe4c6a1,1.3,2,2,-5]]){const l=new THREE.DirectionalLight(color,intensity);l.position.set(x,y,z);scene.add(l)}resizeOverlay();return true}catch(e){console.warn('Drag renderer unavailable',e.message);renderer=null;return false}}
+  function initOverlay(){if(renderer)return true;try{renderer=new THREE.WebGLRenderer({alpha:true,antialias:true,powerPreference:'low-power'});renderer.setPixelRatio(Math.min(devicePixelRatio||1,1.25));renderer.setClearColor(0,0);renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=.92;renderer.domElement.className='orbit-drag-canvas';fx.prepend(renderer.domElement);scene=new THREE.Scene();camera=new THREE.OrthographicCamera(-1,1,1,-1,.1,6000);camera.position.z=2000;camera.lookAt(0,0,0);const room=new RoomEnvironment(),pmrem=new THREE.PMREMGenerator(renderer);environment=pmrem.fromScene(room,.05,.1,100,{size:32});scene.environment=environment.texture;scene.environmentIntensity=.6;room.dispose();pmrem.dispose();scene.add(new THREE.HemisphereLight(0xfff0cf,0x26372c,1.25));for(const [color,intensity,x,y,z] of [[0xffe1ac,1.45,-4,7,6],[0xc5ead5,.85,3,-1,2.8],[0xe4c6a1,1.3,2,2,-5]]){const l=new THREE.DirectionalLight(color,intensity);l.position.set(x,y,z);scene.add(l)}resizeOverlay();return true}catch(e){console.warn('Drag renderer unavailable',e.message);renderer=null;return false}}
+  async function warm(models){
+    if(!initOverlay())return;
+    // Compile both the intact and fragmented versions and upload each model's
+    // vertex/index buffers to the drag context *before* enabling grip targets.
+    // Tiny scissor bounds the warm-up fill cost; visible passes never wait on it.
+    const group=new THREE.Group();scene.add(group);
+    try{for(const o of models)o.pivot.traverse(m=>{
+      if(!m.isMesh)return;
+      for(const material of [m.material,effects.prepare(m)].filter(Boolean)){
+        const proxy=new THREE.Mesh(m.geometry,material);proxy.frustumCulled=false;group.add(proxy)
+      }
+    });
+    await renderer.compileAsync(scene,camera);
+    renderer.setScissor(0,0,1,1);renderer.setScissorTest(true);renderer.render(scene,camera);
+    }finally{renderer.setScissorTest(false);scene.remove(group);renderer.clear()}
+  }
   function resizeOverlay(){w=innerWidth;h=innerHeight;if(!renderer)return;renderer.setSize(w,h,false);camera.left=-w/2;camera.right=w/2;camera.top=h/2;camera.bottom=-h/2;camera.updateProjectionMatrix();}
   window.addEventListener('resize',()=>{resizeOverlay();if(bodies.size||effects.busy)request()});
   function request(){if(!frame)frame=requestAnimationFrame(tick)}
@@ -39,7 +55,7 @@ export function createOrbitInteraction({stage,canvas,getCamera,getObjects,isRead
   function burst(b){const x=clamp(b.cx,14,w-14),y=clamp(b.cy,14,h-14);
     if(b.type==='model'){
       document.body.dataset.modelImpacts=String(+(document.body.dataset.modelImpacts||0)+1);
-      const n=effects.modelBurst(b,x,y);fx.dataset.lastFragments=String(n);
+      const mark=performance.now(),n=effects.modelBurst(b,x,y);fx.dataset.burstCpu=(performance.now()-mark).toFixed(2);fx.dataset.lastFragments=String(n);
       const el=document.createElement('div');el.className='orbit-burst';el.style.left=x+'px';el.style.top=y+'px';
       el.innerHTML='<svg viewBox="0 0 160 160" aria-hidden="true"><path fill="#ed6f29" stroke="#ffcf42" stroke-width="3" stroke-linejoin="round" d="M75 5 91 43 126 17 117 54 155 67 124 86 150 120 104 111 91 155 71 117 31 143 43 103 4 88 38 68 13 32 57 45Z"/><path fill="#fff292" stroke="#ffad2e" stroke-width="3" stroke-linejoin="round" d="m77 21 9 39 34-17-12 30 33 9-36 13 10 32-30-20-15 33-9-33-34 12 23-26-30-18 37-6-14-27 28 17Z"/><path fill="#fffdf2" d="m77 45 9 27 26 5-23 13 9 25-23-18-22 15 7-25-22-12 28-4Z"/><path stroke="#ffdf79" stroke-width="4" stroke-linecap="round" d="M15 16 4 5M139 12 153 2M147 146 159 158M13 144 3 154"/></svg>';
       fx.append(el);el.addEventListener('animationend',()=>el.remove(),{once:true});setTimeout(()=>el.remove(),800);
@@ -51,13 +67,14 @@ export function createOrbitInteraction({stage,canvas,getCamera,getObjects,isRead
   function restore(origin){origin.grabbed=false;origin.destroyed=false;if(origin.holder)origin.holder.visible=true;else origin.el.classList.remove('is-grabbed');}
   function setOrbitVisible(v){if(v&&!orbitVisible&&destroyed.size){for(const origin of destroyed)restore(origin);destroyed.clear();fx.dataset.destroyed='0';onChange()}orbitVisible=v;}
   function finish(b,impact){if(b.dead)return;b.dead=true;active.delete(b.pointer);bodies.delete(b);if(impact)burst(b);
-    if(b.type==='model')scene.remove(b.holder);else b.el.remove();
+    if(b.type==='model'){if(!b.retained)scene.remove(b.holder)}else b.el.remove();
     if(impact){b.origin.destroyed=true;destroyed.add(b.origin)}else{restore(b.origin);onChange()}
     fx.dataset.active=String(bodies.size);fx.dataset.destroyed=String(destroyed.size);if(!active.size)document.body.classList.remove('orbit-grabbing');
   }
-  function release(e,cancel=false){const b=active.get(e.pointerId);if(!b)return;active.delete(e.pointerId);if(cancel){finish(b,false);return}const age=performance.now()-b.inputTime,decay=Math.exp(-Math.max(0,age-70)/135);b.held=false;b.launch=performance.now();b.vx=clamp((b.vx*.45+b.inputVX*.65)*decay,-3200,3200);b.vy=clamp((b.vy*.45+b.inputVY*.65)*decay,-3200,3200);if(!active.size)document.body.classList.remove('orbit-grabbing');try{b.capture.releasePointerCapture(e.pointerId)}catch(_){}request()}
+  function release(e,cancel=false){const b=active.get(e.pointerId);if(!b)return;active.delete(e.pointerId);if(cancel){finish(b,false);return}const age=performance.now()-b.inputTime,decay=Math.exp(-Math.max(0,age-70)/135);// A fast drag can deliver pointerup before another animation frame. Use the actual release point.
+    b.px=e.clientX;b.py=e.clientY;position(b,true);b.held=false;b.launch=performance.now();b.vx=clamp((b.vx*.45+b.inputVX*.65)*decay,-3200,3200);b.vy=clamp((b.vy*.45+b.inputVY*.65)*decay,-3200,3200);if(!active.size)document.body.classList.remove('orbit-grabbing');try{b.capture.releasePointerCapture(e.pointerId)}catch(_){}request()}
   window.addEventListener('pointermove',e=>{const b=active.get(e.pointerId);if(b){e.preventDefault();notePointer(b,e)}},{passive:false});window.addEventListener('pointerup',e=>release(e));window.addEventListener('pointercancel',e=>release(e,true));window.addEventListener('blur',()=>{for(const b of [...active.values()])finish(b,false)});
   function tick(now){frame=0;if(!bodies.size&&!effects.busy){if(renderer){renderer.clear();renderer.domElement.style.visibility='hidden'}last=0;return}const dt=last?clamp((now-last)/1000,.001,.04):.016;last=now;let hasModel=false;const targets=viewTargets();for(const b of [...bodies]){if(b.dead)continue;b.prevX=b.cx;b.prevY=b.cy;if(b.type==='model'){const speed=b.omega.length();if(speed>.001){tmp.copy(b.omega).normalize();b.q.premultiply(new THREE.Quaternion().setFromAxisAngle(tmp,speed*dt)).normalize()}b.omega.multiplyScalar(Math.exp(-dt*(b.held?.38:.23)));hasModel=true}else{b.angle+=b.spin*dt;b.spin*=Math.exp(-dt*.5)}if(b.held){position(b,true);b.vx=b.vx*.48+(b.cx-b.prevX)/dt*.52;b.vy=b.vy*.48+(b.cy-b.prevY)/dt*.52}else{b.cx+=b.vx*dt;b.cy+=b.vy*dt;b.vx*=Math.exp(-dt*.20);b.vy*=Math.exp(-dt*.20);position(b,false);if(collides(b,b.prevX,b.prevY,targets)){finish(b,true);continue}if(now-b.launch>6500){finish(b,false);continue}}}effects.step(dt);hasModel=hasModel||effects.hasDebris;if(renderer){renderer.domElement.style.visibility=hasModel?'visible':'hidden';if(hasModel)renderer.render(scene,camera)}if(bodies.size||effects.busy)request();else{if(renderer){renderer.clear();renderer.domElement.style.visibility='hidden'}last=0}}
   function updateHits(){if(!isReady())return;const os=getObjects(),r=canvas.getBoundingClientRect(),cam=getCamera();while(hitNodes.length<os.length){const i=hitNodes.length,el=document.createElement('div');el.className='model-hit';el.dataset.modelIndex=i;el.addEventListener('pointerdown',e=>modelPick(e,i));hits.append(el);hitNodes.push(el)}os.forEach((o,i)=>{const el=hitNodes[i],p=getWorldScreen(o.holder.getWorldPosition(new THREE.Vector3()),cam,r),radius=Math.max(13,o.holder.scale.x*r.height/4.24*1.05);el.style.width=el.style.height=radius*2+'px';el.style.transform=`translate3d(${p.x-r.left-radius}px,${p.y-r.top-radius}px,0)`;el.style.pointerEvents=o.grabbed||!o.holder.visible?'none':'auto';el.dataset.grabbed=o.grabbed?'true':'false'})}
-  return {updateHits,labelPick,setOrbitVisible};
+  return {updateHits,labelPick,setOrbitVisible,warm};
 }

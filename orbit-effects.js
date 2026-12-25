@@ -2,32 +2,48 @@ import * as THREE from 'three';
 const rand=(a,b)=>a+Math.random()*(b-a);
 const TAU=Math.PI*2;
 const palette=['#fff2c8','#f3d9a3','#e5c091','#ffe2a2','#f9f6e1','#d8cbb1'];
-const partCache=new WeakMap();
-
-// GLBs are optimized by material, not by component. Recover connected surface islands
-// by welding coincident vertices, retaining all original triangles and normals.
-function partsFor(geometry){
-  if(partCache.has(geometry))return partCache.get(geometry);
-  const position=geometry.attributes.position,index=geometry.index;
-  const n=position.count, parent=new Int32Array(n), first=new Map(), tol=1e-5;
-  for(let i=0;i<n;i++)parent[i]=i;
-  function root(i){while(parent[i]!==i){parent[i]=parent[parent[i]];i=parent[i]}return i}
-  function join(a,b){a=root(a);b=root(b);if(a!==b)parent[b]=a}
-  for(let i=0;i<n;i++){const key=[position.getX(i),position.getY(i),position.getZ(i)].map(v=>Math.round(v/tol)).join(',');
-    if(first.has(key))join(first.get(key),i);else first.set(key,i)}
-  const count=index?index.count:n, vertex=i=>index?index.getX(i):i;
-  for(let i=0;i<count;i+=3){join(vertex(i),vertex(i+1));join(vertex(i),vertex(i+2))}
-  const lumps=new Map();
-  for(let i=0;i<count;i+=3){const a=vertex(i),r=root(a);if(!lumps.has(r))lumps.set(r,[]);lumps.get(r).push(a,vertex(i+1),vertex(i+2))}
-  const pieces=[];
-  for(const indices of lumps.values()){
-    const center=new THREE.Vector3(),box=new THREE.Box3();
-    for(const i of indices)box.expandByPoint(new THREE.Vector3().fromBufferAttribute(position,i));
-    box.getCenter(center);
-    const g=new THREE.BufferGeometry();for(const [name,attr] of Object.entries(geometry.attributes))g.setAttribute(name,attr);
-    g.setIndex(indices);g.boundingBox=box;g.boundingSphere=box.getBoundingSphere(new THREE.Sphere());pieces.push({g,center});
+// Each original connected island has a baked vertex ID. One GPU draw per material,
+// not per fragment; no topology search, buffer allocation or shader compile at impact.
+const materials=new WeakMap();
+function fragmentMaterial(mesh){
+  const g=mesh.geometry;let cache=materials.get(g);if(cache)return cache;
+  let {orbitCenters:centers,orbitRuns:runs}=g.userData;
+  // A stale export without baked IDs still breaks into its material meshes.
+  if(!centers?.length||!runs?.length){
+    const c=g.boundingBox?.getCenter(new THREE.Vector3())||new THREE.Vector3();
+    centers=[c.toArray()];runs=[0,g.attributes.position.count];
   }
-  partCache.set(geometry,pieces);return pieces;
+  if(!g.hasAttribute('_fragment')){
+    const ids=new (centers.length<256?Uint8Array:Uint16Array)(g.attributes.position.count);
+    let offset=0;for(let i=0;i<runs.length;i+=2){ids.fill(runs[i],offset,offset+runs[i+1]);offset+=runs[i+1]}
+    if(offset!==ids.length)return null;
+    g.setAttribute('_fragment',new THREE.BufferAttribute(ids,1));
+  }
+  const t=new Float32Array(centers.length*4);
+  centers.forEach((v,i)=>{t.set(v,i*4);t[i*4+3]=i+.137*v[0]+.511*v[1]+.759*v[2]+.35});
+  const tex=new THREE.DataTexture(t,centers.length,1,THREE.RGBAFormat,THREE.FloatType);tex.needsUpdate=true;
+  const mat=mesh.material.clone(),age={value:0};mat.transparent=true;mat.depthWrite=false;
+  mat.onBeforeCompile=shader=>{
+    shader.uniforms.orbitAge=age;shader.uniforms.orbitCenters={value:tex};
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+attribute float _fragment;
+uniform float orbitAge;
+uniform highp sampler2D orbitCenters;
+float orbitHash(float v){return fract(sin(v*13.14159+17.73)*1743.38);}
+vec3 spinAround(vec3 v,vec3 axis,float sn,float cs){return v*cs+cross(axis,v)*sn+axis*dot(axis,v)*(1.-cs);}`)
+      .replace('#include <beginnormal_vertex>',`#include <beginnormal_vertex>
+vec4 island=texelFetch(orbitCenters,ivec2(int(_fragment+0.5),0),0);
+float seed=island.w;
+vec3 axis=normalize(vec3(orbitHash(seed+2.),orbitHash(seed+5.),orbitHash(seed+7.))*2.-1.+vec3(.001,.002,.003));
+float ang=orbitAge*(orbitHash(seed+1.)*18.-9.),sn=sin(ang),cs=cos(ang);
+objectNormal=spinAround(objectNormal,axis,sn,cs);`)
+      .replace('#include <begin_vertex>',`#include <begin_vertex>
+float dist=(1.-exp(-.7*orbitAge))/.7*mix(150.,460.,orbitHash(seed+3.));
+vec3 ray=normalize(island.xyz+axis*.19+vec3(.001,.002,.003));
+transformed=island.xyz+spinAround(transformed-island.xyz,axis,sn,cs)+ray*(dist/max(.001,length(modelMatrix[0].xyz)));`);
+  };
+  mat.customProgramCacheKey=()=>'orbit-islands-v3';
+  cache={mat,age,count:centers.length};materials.set(g,cache);return cache;
 }
 export function createEffects(fx,getScene){
   const reduced=matchMedia('(prefers-reduced-motion: reduce)'), c=document.createElement('canvas');
@@ -35,7 +51,7 @@ export function createEffects(fx,getScene){
   const particles=[],debris=[];let width=0,height=0,ratio=1;
   function resize(){width=innerWidth;height=innerHeight;ratio=Math.min(devicePixelRatio||1,1.5);c.width=Math.round(width*ratio);c.height=Math.round(height*ratio);if(ctx)ctx.setTransform(ratio,0,0,ratio,0,0)}
   resize();window.addEventListener('resize',resize);
-  function add(p){if(particles.length<1500)particles.push({...p,age:0})}
+  function add(p){if(particles.length<1500){p.age=0;particles.push(p)}}
   function sparks(x,y,n,baseX=0,baseY=0){
     for(let i=0;i<n;i++){const a=rand(0,TAU),v=rand(140,650);add({type:'spark',x,y,vx:Math.cos(a)*v+baseX,vy:Math.sin(a)*v+baseY,life:rand(.16,.54),size:rand(1,2.4),color:i%3===0?'#fff5cd':'#ffc065'})}
   }
@@ -55,22 +71,18 @@ export function createEffects(fx,getScene){
     }
     sparks(cx,cy,reduced.matches?9:35,b.vx*.03+inwardX,b.vy*.03+inwardY);
   }
+  function prepare(mesh){return fragmentMaterial(mesh)?.mat}
   function scatterModel(b){
-    const scene=getScene();if(!scene)return 0;
-    b.holder.updateMatrixWorld(true);const materials=new Map(),pieces=[];
+    const uniforms=[];let count=0;
     b.holder.traverse(mesh=>{
-      if(!mesh.isMesh||!mesh.geometry||Array.isArray(mesh.material))return;
-      let mat=materials.get(mesh.material);if(!mat){mat=mesh.material.clone();mat.transparent=true;materials.set(mesh.material,mat)}
-      for(const {g,center} of partsFor(mesh.geometry)){
-        const pos=center.clone().applyMatrix4(mesh.matrixWorld),node=new THREE.Group(),part=new THREE.Mesh(g,mat);
-        node.position.copy(pos);part.matrix.copy(mesh.matrixWorld);part.matrix.setPosition(new THREE.Vector3().setFromMatrixPosition(mesh.matrixWorld).sub(pos));part.matrixAutoUpdate=false;
-        node.add(part);scene.add(node);
-        const radial=pos.clone().sub(b.holder.position);if(radial.length()<5)radial.set(rand(-1,1),rand(-1,1),rand(-.5,.5));radial.normalize();
-        const velocity=radial.multiplyScalar(rand(150,460)).add(new THREE.Vector3(b.vx*.12,-b.vy*.12,rand(-95,95)));
-        pieces.push({node,velocity,axis:new THREE.Vector3(rand(-1,1),rand(-1,1),rand(-1,1)).normalize(),spin:rand(-10,10)});
-      }
+      if(!mesh.isMesh||Array.isArray(mesh.material))return;
+      const c=fragmentMaterial(mesh);if(!c)return;
+      c.age.value=0;c.mat.opacity=1;mesh.material=c.mat;mesh.frustumCulled=false;
+      uniforms.push(c);count+=c.count;
     });
-    const life=reduced.matches?.45:1.55;debris.push({pieces,materials:[...materials.values()],age:0,life});return pieces.length;
+    if(!count)return 0;
+    b.retained=true;debris.push({holder:b.holder,origin:b.holder.position.clone(),vx:b.vx*.12,vy:-b.vy*.12,uniforms,count,age:0,life:reduced.matches?.45:1.55});
+    return count;
   }
   function modelBurst(b,x,y){
     const count=scatterModel(b);
@@ -92,12 +104,15 @@ export function createEffects(fx,getScene){
       else{ctx.beginPath();ctx.arc(p.x,p.y,p.size*(1-.5*t),0,TAU);ctx.fill()}
     }
     if(ctx)ctx.globalAlpha=1;
-    const scene=getScene();for(let i=debris.length-1;i>=0;i--){const d=debris[i];d.age+=dt;const t=d.age/d.life;if(t>=1){for(const p of d.pieces)scene.remove(p.node);for(const mat of d.materials)mat.dispose();debris.splice(i,1);continue}
-      for(const mat of d.materials)mat.opacity=Math.min(1,(1-t)*3.25);
-      for(const p of d.pieces){p.node.position.addScaledVector(p.velocity,dt);p.node.rotateOnWorldAxis(p.axis,p.spin*dt);p.velocity.multiplyScalar(Math.exp(-dt*.7));p.velocity.y-=dt*45}
+    const scene=getScene();for(let i=debris.length-1;i>=0;i--){
+      const d=debris[i];d.age+=dt;const t=d.age/d.life;
+      if(t>=1){scene.remove(d.holder);debris.splice(i,1);continue}
+      const drift=(1-Math.exp(-.7*d.age))/.7;
+      d.holder.position.set(d.origin.x+drift*d.vx,d.origin.y+drift*d.vy-20*d.age*d.age,d.origin.z);
+      for(const u of d.uniforms){u.age.value=d.age;u.mat.opacity=Math.min(1,(1-t)*3.25)}
     }
     c.style.visibility=particles.length?'visible':'hidden';
-    fx.dataset.particles=String(particles.length);fx.dataset.debris=String(debris.reduce((n,d)=>n+d.pieces.length,0));
+    fx.dataset.particles=String(particles.length);fx.dataset.debris=String(debris.reduce((n,d)=>n+d.count,0));
   }
-  return {textDust,modelBurst,step,get hasDebris(){return debris.length>0},get busy(){return !!(particles.length||debris.length)}};
+  return {prepare,textDust,modelBurst,step,get hasDebris(){return debris.length>0},get busy(){return !!(particles.length||debris.length)}};
 }
